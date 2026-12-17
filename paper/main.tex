@@ -1,0 +1,335 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.72in]{geometry}
+\usepackage{times}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!55!black,citecolor=blue!55!black,urlcolor=blue!55!black]{hyperref}
+
+\newtheorem{remark}{Remark}
+
+\title{\textbf{Geometric Optimization of Continuous Neural Space-Filling Mappings}}
+
+\author{
+  Abderrahmane Memmou \\
+  National Higher School of Artificial Intelligence (ENSIA), Algeria \\
+  \texttt{abderrahmane.memmou@ensia.edu.dz}
+}
+
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We study continuous neural space-filling approximations $f_\theta:[0,1]\to\Omega\subseteq[0,1]^n$ ($n\in\{2,3,4\}$) learned purely from target spatial samples, without discrete grid graphs or recursive geometric rules. While recent work shows that one-dimensional latent neural generators can approximate higher-dimensional distributions, distribution matching alone does not identify traversal ordering: distinct smooth parameterizations can induce nearly identical finite-resolution distributions while exhibiting tangled, self-crossing paths with large jumps. We formulate a geometric optimization objective combining debiased Wasserstein-1 Sinkhorn divergence, resolution-normalized consecutive-point continuity regularization, and pre-saturation multiscale locality regularization, paired with Fourier and sinusoidal parameterizations. Across 5-seed ablations on $[0,1]^2$, continuity regularization cuts worst-case and 95th-percentile jumps by $2.8\times$ for Fourier MLPs and up to $11.5\times$ for tuned SIRENs while preserving distribution fit, and multiscale regularization lowers Sinkhorn discrepancy by $18\%$--$33\%$ ($0.3$--$0.6{\times}10^{-4}$) at matched $J_{\max}$ along the continuity--coverage Pareto frontier. We distinguish smooth finite-capacity Lipschitz scaling ($J_{\max}=O(N^{-1})$ with a finite-length fill-distance floor) from true fractal Hilbert scaling ($O(N^{-1/2})$), and show that scaling capacity ($51\text{k}\to 602\text{k}$ params) lowers the fill-distance plateau from $0.096$ to $0.031$. On 3D and 4D cubes, regularized mappings recover the $1/n$ multiscale exponent. Finally, on non-uniform Gaussian mixtures and non-convex L-shaped and annular domains (validated densely at $N=16{,}384$), our learned traversals cut range-query seek runs by $2.1\times$--$2.4\times$ over distribution-only baselines, reduce void-crossing travel by $34\times$--$215\times$, and outperform masked Hilbert curves and discrete 2-opt TSP on worst-case jumps while enabling $O(1)$ continuous evaluation ($2.55\text{ ms}$ for $N=16{,}384$ on GPU).
+\end{abstract}
+
+% ============================================================
+\section{Introduction}
+% ============================================================
+
+Classical space-filling curves establish continuous surjections from $[0,1]$ onto hypercubes $[0,1]^n$, preserving spatial locality for indexing, cache-efficient layouts, and path planning~\citep{Hilbert1891Ueber,Morton1966,skilling2004programming}. Because constructions such as Hilbert and Morton curves rely on fixed dyadic recursive rules, they cannot directly adapt to non-uniform densities, non-convex domains with holes or cutouts, or differentiable optimization pipelines.
+
+Recently, \citet{wang2025deep} proved that deep generative networks taking a one-dimensional uniform input can approximate arbitrary $d$-dimensional manifold distributions via space-filling mechanisms, at super-exponential network complexity. However, \emph{distribution matching and traversal geometry are not equivalent}. Distribution matching alone does not identify the traversal ordering: multiple distinct continuous (and smooth) parameterizations can induce nearly identical finite-resolution pushforward distributions while exhibiting starkly different geometric continuity and multiscale locality.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig1_hero.pdf}
+  \caption{Distribution matching vs.\ traversal geometry ($N=1{,}024$ points colored by $u\in[0,1]$). (a)~Distribution matching alone (\texttt{Mode A}) covers $[0,1]^2$ via tangled loops ($J_{\max}=0.096$, $L=48.2$). (b)~Adding continuity and multiscale regularization (\texttt{Mode D}) yields clean meanders ($J_{\max}=0.044$). (c)~Masking a $64\times 64$ Hilbert curve onto an annulus produces large jumps straight across the central hole ($J_{\max}=0.422$, $5$ void crossings). (d)~Our \texttt{Neural Mode D} conforms continuously around the hole with zero void crossings at $N=1{,}024$ ($J_{\max}=0.044$).}
+  \label{fig:hero}
+\end{figure*}
+
+To avoid conflating mathematical ideals with finite neural networks, we distinguish three concepts throughout this paper: (1)~\emph{exact mathematical space-filling curves} (nowhere differentiable, infinite arc length, $1/n$-H\"older surjective onto $[0,1]^n$); (2)~\emph{finite-resolution space-filling approximations} (e.g., finite-order Hilbert grids or finite-capacity neural curves); and (3)~\emph{learned continuous locality-preserving traversals}.
+
+Rather than predicting edge weights on discrete grid graphs~\citep{wang2022neural,Chen_2023_ICCV}, we optimize a continuous map $f_\theta:[0,1]\to\mathbb{R}^n$ directly against target samples. Our contributions are:
+\begin{itemize}
+  \item \textbf{Geometric Traversal Objective:} We pair debiased Wasserstein-1 Sinkhorn divergence with a resolution-normalized consecutive-step regularizer (inducing constant-speed traversal) and a pre-saturation multiscale locality regularizer.
+  \item \textbf{Optimization \& Spectral-Bias Diagnosis:} We resolve boundary gradient starvation in Sigmoid heads via an unconstrained box-hinge formulation, explain why $W_1$ outperforms $W_2^2$ at fine spatial scales, and characterize GELU MLPs vs.\ dyadic Fourier MLPs and gradient-clipped SIRENs.
+  \item \textbf{Pareto Isolation, Resolution vs.\ Capacity Scaling:} Through a 5-seed ablation and continuity--multiscale Pareto study, we isolate continuity as the driver of jump reduction and multiscale regularization as a consistent improver of Sinkhorn fit. We contrast fixed-capacity Lipschitz scaling ($J_{\max}=O(N^{-1})$, fill-distance floor) against resolution-matched Hilbert curves ($O(N^{-1/2})$) and verify that larger network capacity pushes down the fill-distance plateau.
+  \item \textbf{Non-Uniform/Non-Convex Generalization \& Downstream Evaluation:} On Gaussian mixtures, L-shapes, and annuli (verified densely at $N=16{,}384$), we benchmark against masked Hilbert/Morton, tuned Elastic Nets, and 2-opt TSP on range-query indexing and void-free toolpaths, plus a learned inverse mapper $g_\phi$.
+\end{itemize}
+
+% ============================================================
+\section{Related Work}
+% ============================================================
+
+\paragraph{Classical \& Non-Recursive Continuous Curves.}
+Hilbert~\citep{Hilbert1891Ueber} and Morton~\citep{Morton1966} curves provide exact recursive indexings on dyadic grids, extended to arbitrary dimensions by \citet{skilling2004programming}. For arbitrary continuous point clouds, 1D Self-Organizing Maps~\citep{kohonen1982self} and the Elastic Net~\citep{durbin1987analogue} fit a discrete 1D chain of prototypes via Gaussian attraction and elastic spring tension. Unlike fixed-$N$ node chains or combinatorial TSP tours, our model learns a continuous $O(1)$-query parametric function $f_\theta(u)$ for all $u\in[0,1]$.
+
+\paragraph{Neural Space-Filling Mappings.}
+\citet{wang2022neural} and \citet{Chen_2023_ICCV} learn content-adaptive traversals by predicting edge weights on discrete image or grid graphs and extracting Hamiltonian paths. Closest to our forward mapping is \citet{wang2025deep}, who establish the theoretical approximation power of 1D-latent generative networks on higher-dimensional manifolds; we complement that existence theory by investigating how explicit geometric objectives shape traversal structure. Overcoming spectral bias in low-dimensional coordinate networks relies on Fourier encodings~\citep{tancik2020fourier} and periodic activations~\citep{sitzmann2020siren}.
+
+% ============================================================
+\section{Method}
+% ============================================================
+
+Given a target distribution $Q$ over $\Omega\subseteq[0,1]^n$, we learn a continuous map $f_\theta:[0,1]\to\mathbb{R}^n$ whose pushforward $P_\theta = (f_\theta)_\# U[0,1]$ approximates $Q$ at finite resolution while minimizing discontinuities and multiscale distortion.
+
+\begin{remark}[Smoothness and Zero $n$-D Measure]
+Any finite network with bounded derivatives on $[0,1]$ (including finite-band Fourier MLPs and SIRENs) is Lipschitz continuous with finite arc length $L = \int_0^1 \|f'_\theta(u)\|_2\,du < \infty$. For $n>1$, its image $f_\theta([0,1])$ is rectifiable and therefore has zero $n$-dimensional Lebesgue measure. Thus, a finite smooth network cannot match $U([0,1]^n)$ exactly in measure; rather, it acts as a finite-resolution space-filling approximation whose attainable fill distance is lower-bounded by $\Omega(L^{-1/(n-1)})$ (in 2D, tubular width $\sim (2L)^{-1}$).
+\end{remark}
+
+\subsection{Sampling \& Boundary Parameterization}
+To avoid overfitting to a fixed parameter lattice while preserving sequential order, we sample $N$ jittered stratified parameter values:
+\begin{equation}
+  u_i = \frac{i + \xi_i}{N}, \qquad \xi_i \sim U(0,1), \quad i=0,\dots,N-1,
+\end{equation}
+and set $p_i = f_\theta(u_i)$. Target reference samples $y_1,\dots,y_N\sim Q$ use stratified jittered grids when $Q=U([0,1]^n)$ to reduce Poisson clumping variance. Because Sigmoid outputs $\sigma(z)$ suffer from vanishing gradients $\sigma'(z)\to 0$ near boundaries, we use an unconstrained linear output head with a quadratic box-hinge penalty:
+\begin{equation}
+  \mathcal{L}_{\mathrm{box}} = \frac{1}{N}\sum_{i=0}^{N-1} \left(\|\mathrm{ReLU}(-p_i)\|_2^2 + \|\mathrm{ReLU}(p_i - \mathbf{1})\|_2^2\right).
+\end{equation}
+
+\subsection{Debiased Wasserstein-1 Distribution Matching}
+We match $P_\theta$ and $Q$ via the debiased Sinkhorn divergence~\citep{feydy2019interpolating}:
+\begin{equation}
+\begin{aligned}
+  \mathcal{L}_{\mathrm{dist}} &= S_\varepsilon(P_\theta, Q) \\
+  &= \mathrm{OT}_\varepsilon(P_\theta, Q) - \tfrac{1}{2}\mathrm{OT}_\varepsilon(P_\theta, P_\theta) - \tfrac{1}{2}\mathrm{OT}_\varepsilon(Q, Q),
+\end{aligned}
+\end{equation}
+computed via stabilized log-domain (and fast kernel-matvec when $\max C/\varepsilon \le 75$) Sinkhorn updates with Envelope-Theorem gradients and $\varepsilon$-annealing ($\varepsilon: 0.05 \to \varepsilon_{\mathrm{end}}$). Although the raw biased self-term $\mathrm{OT}_\varepsilon(Q,Q)$ is nonzero at finite $\varepsilon$ ($0.0344$ for $W_1$ at $\varepsilon=0.005, N=1{,}024$), subtracting both self-terms ensures $S_\varepsilon(Q,Q)=0$ identically, leaving only finite-sample Monte Carlo variance between independent stratified draws ($S_\varepsilon(Q_1,Q_2)\approx 0.0136$ under $W_1$, and $7{\times}10^{-5}$ under $W_2^2$ evaluation). Crucially, we adopt the Euclidean $W_1$ cost $c(x,y)=\sqrt{\|x-y\|_2^2 + 10^{-12}}$ ($p=1$) rather than $W_2^2$ ($p=2$): near uncovered cells at distance $r\sim 1/32$, $W_2^2$ gradients decay as $O(r)$ whereas $W_1$ maintains unit gradient magnitude across scales. For $N=4{,}096$ capacity-scaling experiments, we use $O(KN\log N)$ Sliced Wasserstein Distance (SWD).
+
+\subsection{Constant-Speed Continuity Regularization}
+Let $d_i = \|p_{i+1}-p_i\|_2$. We penalize consecutive jumps via the resolution-normalized squared step loss:
+\begin{equation}
+  \mathcal{L}_{\mathrm{cont}} = N^{2/n} \cdot \frac{1}{N-1}\sum_{i=0}^{N-2} d_i^2.
+\end{equation}
+Covering $N$ uniform cells in $[0,1]^n$ requires length $L_{\mathrm{curve}} = \Omega(N^{1-1/n})$, so Cauchy--Schwarz gives $\frac{1}{N-1}\sum d_i^2 = \Omega(N^{-2/n})$, with equality iff all step lengths $d_i$ are equal. Multiplying by $N^{2/n}$ keeps $\mathcal{L}_{\mathrm{cont}} = \mathcal{O}(1)$ across $N$ and drives constant-speed traversal.
+
+\subsection{Multiscale Locality Regularization}
+Prior to domain-diameter saturation ($\delta \lesssim 0.1$ on $[0,1]^2$), an ideal space-filling curve satisfies $D(\delta) = \mathbb{E}_u[\|f(u+\delta)-f(u)\|_2] \propto \delta^{1/n}$. Over $k$ log-spaced offsets $\delta_j \in [\max(1/N, 10^{-3}), \delta_{\max}]$ (default $k=8, \delta_{\max}=0.1$), let $s_j = \mathbb{E}_u[\|f_\theta(u+\delta_j)-f_\theta(u)\|_2]/\delta_j^{1/n}$. We compare two formulations:
+\begin{align}
+  \mathcal{L}_{\mathrm{ms\text{-}var}} &= \mathrm{Var}_j\big(\log(s_j + \varepsilon_s)\big), \\
+  \mathcal{L}_{\mathrm{ms\text{-}energy}} &= \frac{1}{k}\sum_{j=1}^k \frac{\mathbb{E}_u[\|f_\theta(u+\delta_j)-f_\theta(u)\|_2^2]}{\delta_j^{2/n}}.
+\end{align}
+The combined training objective is:
+\begin{equation}
+  \mathcal{L}_{\mathrm{total}} = \lambda_d \mathcal{L}_{\mathrm{dist}} + \lambda_c \mathcal{L}_{\mathrm{cont}} + \lambda_m \mathcal{L}_{\mathrm{ms}} + \lambda_b \mathcal{L}_{\mathrm{box}}.
+\end{equation}
+
+\subsection{Network Architectures}
+We compare three 4-hidden-layer architectures of width $256$: (i)~a GELU MLP; (ii)~a \textbf{Dyadic Fourier MLP}~\citep{tancik2020fourier} encoding $u$ via $\gamma(u)=[u, \sin(2\pi u), \cos(2\pi u), \dots, \sin(2^K\pi u), \cos(2^K\pi u)]$ ($K=8$); and (iii)~\textbf{SIREN}~\citep{sitzmann2020siren} with $\sin(\omega_0(Wx+b))$ layers ($\omega_0=30$).
+
+% ============================================================
+\section{Experimental Setup}
+% ============================================================
+
+\paragraph{Default Configuration.}
+Models train for $2{,}500$ Adam iterations ($N=1{,}024$, cosine LR $10^{-3}\to 5{\times}10^{-5}$, $\varepsilon:0.05\to 0.005$, $35$ Sinkhorn iterations, $\lambda_d=1.0, \lambda_c=0.004, \lambda_m=0.003, \lambda_b=10.0$) on a single NVIDIA RTX 3050 Ti GPU (~2 min per run). Core uniform ablations report 5-seed mean $\pm$ $95\%$ $t$-confidence intervals ($t_{0.975,4}\cdot s/\sqrt{5}$).
+
+\paragraph{Metrics.}
+Models are evaluated on an independent uniform grid $u_i=i/(N_{\mathrm{eval}}-1)$ ($N_{\mathrm{eval}}=1{,}024$ for $32{\times}32$):
+\begin{itemize}
+  \item \textbf{Distribution:} Debiased Sinkhorn $S_\varepsilon(P_\theta, Q)$, empty-cell percentage on $32{\times}32$ cells, and empirical fill distance $h(P,\Omega)=\sup_{x\in\Omega_{\mathrm{eval}}}\min_{p\in P}\|x-p\|_2$ on a $128{\times}128$ probe grid.
+  \item \textbf{Traversal:} Mean, 95th-percentile ($J_{95}$), and maximum ($J_{\max}$) consecutive Euclidean steps, step CV ($\mathrm{std}/\mathrm{mean}$), and curve length $L_{\mathrm{curve}}$.
+  \item \textbf{Locality:} Forward scaling exponent $\alpha$ fitted on $\log D(\delta)$ vs.\ $\log \delta$ over $[10^{-3},0.1]$ (target $1/n$), and inverse neighbor gap $\mathrm{InvLoc}$ (mean $|u(c_a)-u(c_b)|$ across 4-connected occupied cells).
+  \item \textbf{Downstream Proxies:} (1)~\emph{2D Range-Query Seek Count} (\texttt{rq\_mean\_runs}): contiguous 1D index runs needed to retrieve points inside $200$ query balls ($r=0.08$); (2)~\emph{Toolpath Void Crossings}: segments $(p_i,p_{i+1})$ exiting a non-convex domain $\Omega$ (checked via 16 interior subsamples per segment, at both $N=1{,}024$ and dense $N=16{,}384$).
+\end{itemize}
+
+% ============================================================
+\section{Results and Analysis}
+% ============================================================
+
+\subsection{Core Ablation Study (5 Seeds): Modes A--D vs.\ Classical Curves}
+
+\begin{table*}[t]
+  \centering
+  \caption{Uniform $[0,1]^2$ benchmark ($N=1{,}024$, $32{\times}32$ grid). Neural rows (\texttt{fourier\_mlp}) report 5-seed mean $\pm$ $95\%$ CI. Continuity regularization (Modes B, D) cuts $J_{\max}$ by $2.8\times$ and $J_{95}$ by $2.8\times$ over Mode A while maintaining Sinkhorn accuracy.}
+  \label{tab:ablation_abcd}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lcccccccccc}
+    \toprule
+    Method & Sinkhorn ($\times 10^{-4}$) $\downarrow$ & Empty \% $\downarrow$ & Fill $h_{\max}$ $\downarrow$ & $J_{95}$ $\downarrow$ & $J_{\max}$ $\downarrow$ & Step CV $\downarrow$ & $L_{\mathrm{curve}}$ & $\alpha$ (0.50) & InvLoc $\downarrow$ \\
+    \midrule
+    Hilbert ($32{\times}32$) & 0.7 & 0.00 & 0.0166 & 0.0313 & 0.0313 & 0.000 & 31.97 & 0.505 & 0.0192 \\
+    Snake ($32{\times}32$)   & 0.7 & 0.00 & 0.0166 & 0.0313 & 0.0313 & 0.000 & 31.97 & 0.488 & 0.0161 \\
+    Morton ($32{\times}32$)  & 0.7 & 0.00 & 0.0166 & 0.0988 & 0.9693 & 1.079 & 51.55 & 0.452 & 0.0161 \\
+    Raster ($32{\times}32$)  & 0.7 & 0.00 & 0.0166 & 0.0313 & 0.9693 & 2.694 & 61.05 & 0.283 & 0.0161 \\
+    Random Grid              & 0.7 & 0.00 & 0.0166 & 0.9360 & 1.2006 & 0.481 & 532.02 & 0.012 & 0.3344 \\
+    \midrule
+    \textbf{Mode A} (Dist only)      & 1.4$\pm$0.4 & 27.32$\pm$2.21 & 0.0395$\pm$0.0043 & 0.0933$\pm$0.0220 & 0.1212$\pm$0.0353 & 0.384$\pm$0.068 & 55.72$\pm$9.71 & 0.326$\pm$0.072 & 0.126$\pm$0.022 \\
+    \textbf{Mode B} (+Continuity)    & 1.4$\pm$0.5 & 30.74$\pm$2.38 & 0.0431$\pm$0.0022 & 0.0331$\pm$0.0019 & 0.0439$\pm$0.0034 & 0.248$\pm$0.013 & 23.70$\pm$1.22 & 0.574$\pm$0.029 & \textbf{0.063$\pm$0.026} \\
+    \textbf{Mode C} (+Multiscale)    & 1.3$\pm$0.4 & \textbf{25.49$\pm$2.34} & \textbf{0.0391$\pm$0.0024} & 0.0831$\pm$0.0202 & 0.1065$\pm$0.0206 & 0.393$\pm$0.079 & 49.16$\pm$6.20 & 0.374$\pm$0.038 & 0.128$\pm$0.007 \\
+    \textbf{Mode D} (Full Objective) & \textbf{1.1$\pm$0.3} & 31.07$\pm$2.14 & 0.0443$\pm$0.0020 & \textbf{0.0329$\pm$0.0025} & \textbf{0.0437$\pm$0.0058} & \textbf{0.244$\pm$0.022} & 23.79$\pm$1.20 & 0.586$\pm$0.038 & 0.074$\pm$0.016 \\
+    \bottomrule
+  \end{tabular}}
+\end{table*}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig2_ablations.pdf}
+  \caption{Qualitative progression across objective terms (\texttt{fourier\_mlp}, seed 0). Distribution matching alone (Mode A) and multiscale-only (Mode C) form tangled loops, whereas consecutive continuity (Modes B, D) produces quadrant-ordered meanders.}
+  \label{fig:ablations}
+\end{figure*}
+
+Table~\ref{tab:ablation_abcd} and Figure~\ref{fig:ablations} confirm that distribution matching alone (Mode A) yields excessive curve length ($L_{\mathrm{curve}}=55.72$) and large jumps ($J_{\max}=0.1212\pm 0.0353$). Adding $\mathcal{L}_{\mathrm{cont}}$ (Mode B) reduces $J_{\max}$ by $2.76\times$ ($0.0439\pm 0.0034$), $J_{95}$ by $2.82\times$ ($0.0331\pm 0.0019$), step CV ($0.384\to 0.248$), and inverse-locality gap ($0.126\to 0.063$). Compared to Morton and Raster scans, Modes B and D eliminate diagonal jumps ($0.044$ vs.\ $0.969$) and reduce step CV from $1.079$--$2.694$ to $0.244$. However, paired $t$-tests over the 5 seeds between Mode B and Mode D at $(\lambda_c=0.004,\lambda_m=0.003)$ show no significant difference on $J_{\max}$ ($p=0.947$), $J_{95}$ ($p=0.685$), or empty cells ($p=0.563$), motivating the Pareto investigation in Section~\ref{sec:pareto}.
+
+\subsection{Spectral Bias and Architecture Comparison}
+
+\begin{table}[t]
+  \centering
+  \caption{Architecture comparison (3-seed mean, Modes A \& D). GELU MLPs suffer spectral bias; SIREN requires tuned LR ($2{\times}10^{-4}$) and gradient clipping ($1.0$) for stability.}
+  \label{tab:arch}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{llcccccc}
+    \toprule
+    Arch & Mode & Sinkhorn $\downarrow$ & Empty \% $\downarrow$ & $J_{95}$ $\downarrow$ & $J_{\max}$ $\downarrow$ & $L_{\mathrm{curve}}$ & $\alpha$ \\
+    \midrule
+    MLP & A & 0.00038 & 72.01 & 0.0120 & 0.0145 & 8.12 & 0.954 \\
+    MLP & D & 0.00034 & 73.14 & 0.0112 & 0.0133 & 7.61 & 0.972 \\
+    \midrule
+    Fourier MLP & A & 0.00017 & 27.57 & 0.0925 & 0.1206 & 57.28 & 0.297 \\
+    Fourier MLP & D & \textbf{0.00012} & 32.10 & 0.0332 & 0.0436 & 23.68 & \textbf{0.568} \\
+    \midrule
+    SIREN ($\mathrm{lr}=10^{-3}$) & A & 0.00038 & 36.65 & 0.9322 & 1.2218 & 531.78 & 0.001 \\
+    SIREN ($\mathrm{lr}=10^{-3}$) & D & \multicolumn{6}{c}{\emph{Gradient explosion at step $\sim$1000 ($94.6\%$ empty)}} \\
+    \midrule
+    SIREN (tuned) & A & 0.00017 & 30.50 & 0.2230 & 0.4755 & 95.11 & 0.265 \\
+    SIREN (tuned) & D & \textbf{0.00012} & \textbf{30.47} & \textbf{0.0300} & \textbf{0.0415} & 22.34 & 0.689 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig3_architectures.pdf}
+  \caption{Mode D traversals: (a)~GELU MLP stalls in a 2.5-turn spiral; (b)~Fourier MLP and (c)~tuned SIREN unfold cleanly across $[0,1]^2$.}
+  \label{fig:arch}
+\end{figure}
+
+Table~\ref{tab:arch} and Figure~\ref{fig:arch} quantify spectral bias. The standard GELU MLP stalls in a 2.5-turn spiral ($L=7.61$, $73.1\%$ empty, $\alpha=0.972$). SIREN ($\omega_0=30$) at $\mathrm{lr}=10^{-3}$ suffers gradient explosion around step $1{,}000$; lowering LR to $2{\times}10^{-4}$ with gradient clipping ($1.0$) stabilizes SIREN, enabling Mode D to cut $J_{95}$ by $7.4\times$ ($0.2230\to 0.0300$) and $J_{\max}$ by $11.5\times$ ($0.4755\to 0.0415$) with step CV $0.188\pm 0.009$.
+
+\subsection{Resolution Scaling vs.\ Hilbert \& Capacity Scaling}
+\label{sec:res_cap}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig4_multiscale_res.pdf}
+  \caption{(a)~Multiscale distance profile $D(\delta)$: continuity aligns intermediate slope toward $1/2$. (b)~Fixed-capacity neural $J_{\max}\propto N^{-1}$ reflects $C^1$ smoothness while fill distance $h_{\max}$ plateaus near $0.043$, contrasting with resolution-matched Hilbert ($J_{\max},h_{\max}\propto N^{-1/2}$). (c)~Increasing network capacity under $N=4{,}096$ SWD supervision lowers $h_{\max}$ from $0.096$ to $0.031$.}
+  \label{fig:res}
+\end{figure*}
+
+Figure~\ref{fig:res}b compares a fixed-capacity neural model (3 seeds of \texttt{var\_log} at $\lambda_c=0.002$) against resolution-matched Hilbert curves (orders $5$--$8$, evaluated identically). For a fixed smooth map $f_\theta$, $\|f_\theta(u+\Delta u)-f_\theta(u)\| \approx \|f'_\theta(u)\|\Delta u$ gives $J_{\max}=O(N^{-1})$ ($0.0489\to 0.0123\to 0.0031\to 0.00077$) while $L_{\mathrm{curve}}$ stays constant ($27.47\to 27.58$) and $h_{\max}$ plateaus at $0.042$--$0.045$. This is ordinary bounded-derivative smoothness, distinct from true space-filling refinement: a resolution-matched Hilbert curve doubles $L_{\mathrm{curve}}$ at each order ($31.97\to 256.00$), reducing both $J_{\max}$ ($0.0313\to 0.0039$) and $h_{\max}$ ($0.0166\to 0.0014$) as $O(N^{-1/2})$.
+
+To test whether higher capacity unlocks finer folds, we trained three \texttt{FourierMLP} sizes under $N=4{,}096$ SWD supervision ($4{,}000$ steps, $32$--$47\text{s}$ per run, 2 seeds, evaluated on $64{\times}64$, Figure~\ref{fig:res}c). Scaling from $(K=4, W=128, 51\text{k params})$ to $(K=8, W=256, 202\text{k})$ to $(K=12, W=384, 5\text{ layers}, 602\text{k})$ drops $64{\times}64$ empty cells from $83.5\% \to 42.3\% \to 38.5\%$, lowers $h_{\max}$ from $0.0960 \to 0.0375 \to 0.0312$, increases $L_{\mathrm{curve}}$ from $9.29 \to 42.43 \to 46.69$, and aligns $\alpha$ toward $0.50$ ($0.919 \to 0.433 \to 0.487$). Relative to the 2D strip-geometry bounds $\frac{1}{4L}$ (mean distance) and $\frac{1}{2L}$ (worst-case half-spacing), observed fill distances track theory closely across capacities: $(h_{\mathrm{mean}},h_{\max})$ decreases from $(0.0302,0.0960)$ vs.\ $(0.0269,0.0538)$ at $51\text{k}$ params to $(0.0082,0.0312)$ vs.\ $(0.0054,0.0107)$ at $602\text{k}$ params ($1.78\times$--$2.92\times$ the ideal lower bound). In batch inference at $N=16{,}384$, \texttt{FourierMLP} runs in $2.55\text{ ms}$ on GPU ($35.14\text{ ms}$ on CPU), compared to $5.65\text{ ms}$ for NumPy Skilling Hilbert decoding on CPU.
+
+\subsection{Continuity--Multiscale Pareto Frontier}
+\label{sec:pareto}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig6_pareto.pdf}
+  \caption{Pareto frontiers across $\lambda_c \in [0.0005, 0.008]$ (\texttt{Mode B}) and $\lambda_m$ sweeps (\texttt{var\_log} and \texttt{energy} at $\lambda_c=0.002$). All three share the same jump--occupancy curve (a), while multiscale regularization consistently lowers Sinkhorn discrepancy (b).}
+  \label{fig:pareto}
+\end{figure}
+
+To isolate $\mathcal{L}_{\mathrm{ms}}$ from $\mathcal{L}_{\mathrm{cont}}$, Figure~\ref{fig:pareto} sweeps $\lambda_c\in\{0.0005,0.001,0.002,0.004,0.008\}$ (\texttt{Mode B}, $\lambda_m=0$) against $\lambda_m$ sweeps for \texttt{var\_log} ($\{0.001,0.003,0.01\}$) and \texttt{energy} ($\{0.0005,0.002,0.005\}$) at $\lambda_c=0.002$. Two clear findings emerge:
+\begin{enumerate}
+  \item \textbf{Continuity governs the jump--occupancy curve:} All three methods trace virtually the same $J_{\max}$--empty\% trade-off (Figure~\ref{fig:pareto}a). At $\lambda_c=0.001$, \texttt{Mode B} reaches $23.8\%$ empty cells with $J_{\max}=0.065$; increasing $\lambda_c$ to $0.008$ tightens $J_{\max}$ to $0.0358$ at $38.1\%$ empty cells. Similarly, \texttt{energy} ($\lambda_m=0.005$) achieves $J_{\max}=0.0344$ at $37.6\%$ empty cells.
+  \item \textbf{Multiscale regularization provides a modest, consistent distribution-fit refinement:} Across the frontier (Figure~\ref{fig:pareto}b), both \texttt{var\_log} and \texttt{energy} reduce Sinkhorn discrepancy by $18\%$--$33\%$ ($1.15$--$1.30{\times}10^{-4}$) relative to \texttt{Mode B} ($1.41$--$1.79{\times}10^{-4}$) at matched $J_{\max}$ (e.g., at $\lambda_c=0.002, J_{\max}\approx 0.050$: $1.65{\times}10^{-4}$ for \texttt{Mode B} vs.\ $1.15{\times}10^{-4}$ for \texttt{var\_log} and $1.10{\times}10^{-4}$ for \texttt{energy}). At the default $(\lambda_c=0.004,\lambda_m=0.003)$ operating point, this represents a modest distribution refinement ($1.4\to 1.1{\times}10^{-4}$, $p=0.061$) rather than an independent jump reduction. Sensitivity checks on \texttt{var\_log} ($\lambda_c=0.002,\lambda_m=0.003$) show increasing scale bands $k\in\{4,8,16\}$ improves empty cells ($27.4\%\to 26.6\%\to 24.0\%$) and $J_{\max}$ ($0.0596\to 0.0489\to 0.0492$), while varying $\delta_{\max}\in\{0.05,0.10,0.25\}$ trades arc length ($29.6\to 27.5\to 25.1$) with stable $\alpha\in[0.495,0.527]$.
+\end{enumerate}
+
+\subsection{Higher-Dimensional Extension (\texorpdfstring{$n\in\{2,3,4\}$}{n in \{2,3,4\}})}
+
+\begin{table}[t]
+  \centering
+  \caption{Phase F scaling across $n\in\{2,3,4\}$ (2-seed mean for \texttt{fourier\_mlp} vs.\ analytical $n$-D Hilbert).}
+  \label{tab:phase_f}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{clcccccc}
+    \toprule
+    $n$ & Method & Sinkhorn $\downarrow$ & Empty \% & $J_{95}$ $\downarrow$ & $J_{\max}$ $\downarrow$ & $\alpha$ ($1/n$) & InvLoc $\downarrow$ \\
+    \midrule
+    \multirow{3}{*}{2} & Mode A & 0.00018 & 26.42 & 0.0797 & 0.0986 & 0.323 (0.500) & 0.125 \\
+                       & Mode D & 0.00013 & 32.18 & \textbf{0.0323} & \textbf{0.0419} & 0.560 (0.500) & \textbf{0.074} \\
+                       & Hilbert (ord 5) & 0.00010 & 0.00 & 0.0313 & 0.0313 & 0.505 (0.500) & 0.019 \\
+    \midrule
+    \multirow{3}{*}{3} & Mode A & 0.00037 & 23.35 & 0.1459 & 0.1844 & 0.340 (0.333) & 0.140 \\
+                       & Mode D & 0.00039 & 25.00 & \textbf{0.1198} & \textbf{0.1453} & 0.400 (0.333) & \textbf{0.108} \\
+                       & Hilbert (ord 3) & 0.00035 & 0.00 & 0.1250 & 0.1250 & 0.359 (0.333) & 0.051 \\
+    \midrule
+    \multirow{3}{*}{4} & Mode A & 0.00097 & 30.40 & 0.1571 & 0.2084 & 0.245 (0.250) & 0.137 \\
+                       & Mode D & 0.00104 & 31.64 & \textbf{0.1435} & \textbf{0.1781} & \textbf{0.253} (0.250) & \textbf{0.129} \\
+                       & Hilbert (ord 3) & 0.00099 & 0.00 & 0.1250 & 0.1250 & 0.267 (0.250) & 0.037 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+Table~\ref{tab:phase_f} summarizes $2$D, $3$D ($N=1{,}000$), and $4$D ($N=1{,}296$) experiments. Mode D tracks the $1/n$ locality exponent ($0.560, 0.400, 0.253$) and reduces $J_{95}$, $J_{\max}$, and inverse-locality gaps across all dimensions, though the relative $J_{\max}$ gain tapers with $n$ ($2.35\times\to 1.27\times\to 1.17\times$) at fixed $K=8$ and $\lambda_c=0.004$. This attenuation is structural rather than fundamental: as $n$ grows, $W_1$ Sinkhorn values scale with inter-point spacing $N^{-1/n}$ while space-filling length grows as $N^{1-1/n}$, so $n\ge 4$ requires larger $N$ (via SWD) and higher Fourier bandwidth $K$ beyond our 2D--4D benchmark scope.
+
+\subsection{Non-Uniform/Non-Convex Domains \& Dense Validation}
+
+\begin{table*}[t]
+  \centering
+  \caption{Phase G benchmark (3-seed mean) on GMM, L-shape, and Annulus at $N=1{,}024$, including range-query seeks (\texttt{RQ Runs}) and toolpath void crossings/travel. Dense $N=16{,}384$ validation confirms Mode D retains $99.996\%$ in-domain on Annulus ($0.0009$ void travel vs.\ Mode A's $0.1940$).}
+  \label{tab:phase_g}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llcccccccc}
+    \toprule
+    Domain & Method & Sinkhorn $\downarrow$ & Fill $h_{\max}$ $\downarrow$ & $J_{95}$ $\downarrow$ & $J_{\max}$ $\downarrow$ & $\alpha$ & RQ Runs $\downarrow$ & Void Cross. $\downarrow$ & Void Travel $\downarrow$ \\
+    \midrule
+    \multirow{6}{*}{Annulus}
+      & \texttt{Hilbert64\_Masked} & 0.0001 & 0.0124 & 0.0156 & 0.4219 & 0.503 & 8.25 & 5.00 & 0.7925 \\
+      & \texttt{Morton\_Sorted}    & 0.0001 & 0.0408 & 0.0898 & 0.8934 & 0.464 & 7.35 & 4.67 & 2.0123 \\
+      & \texttt{ElasticNet\_Tuned} & 0.0004 & 0.0431 & 0.0337 & 0.0586 & 0.598 & 4.31 & 23.67 & 0.4582 \\
+      & \texttt{TSP\_2opt}         & 0.0001 & 0.0408 & 0.0364 & 0.0713 & 0.588 & \textbf{4.31} & \textbf{0.33} & 0.0137 \\
+      & \texttt{Neural\_ModeA}     & 0.0001 & 0.0346 & 0.0890 & 0.1374 & 0.341 & 12.04 & 4.00 & 0.4416 \\
+      & \textbf{\texttt{Neural\_ModeD}} & \textbf{0.0001} & 0.0347 & \textbf{0.0335} & \textbf{0.0487} & 0.579 & 5.17 & \textbf{0.33} & \textbf{0.0073} \\
+    \midrule
+    \multirow{6}{*}{L-shape}
+      & \texttt{Hilbert64\_Masked} & 0.0001 & 0.0055 & 0.0156 & 0.5002 & 0.519 & 8.83 & 1.00 & 0.5002 \\
+      & \texttt{Morton\_Sorted}    & 0.0003 & 0.0488 & 0.1036 & 0.9756 & 0.470 & 6.46 & \textbf{0.33} & 0.3184 \\
+      & \texttt{ElasticNet\_Tuned} & 0.0004 & 0.0459 & 0.0400 & 0.0695 & 0.648 & \textbf{3.87} & 3.00 & 0.0749 \\
+      & \texttt{TSP\_2opt}         & 0.0003 & 0.0488 & 0.0454 & 0.0933 & 0.591 & 3.99 & \textbf{0.33} & \textbf{0.0094} \\
+      & \texttt{Neural\_ModeA}     & 0.0001 & 0.0406 & 0.1195 & 0.1614 & 0.280 & 11.19 & 6.67 & 0.9566 \\
+      & \textbf{\texttt{Neural\_ModeD}} & \textbf{0.0001} & 0.0405 & \textbf{0.0359} & \textbf{0.0461} & 0.549 & 4.57 & 0.67 & 0.0252 \\
+    \midrule
+    \multirow{5}{*}{GMM}
+      & \texttt{Morton\_Sorted}    & 0.0005 & 0.1693 & 0.1010 & 0.8058 & 0.438 & 9.03 & --- & --- \\
+      & \texttt{ElasticNet\_Tuned} & 0.0014 & 0.1512 & 0.0366 & 0.0664 & 0.621 & \textbf{4.91} & --- & --- \\
+      & \texttt{TSP\_2opt}         & 0.0005 & 0.1693 & 0.0489 & 0.2437 & 0.560 & 5.30 & --- & --- \\
+      & \texttt{Neural\_ModeA}     & \textbf{0.0003} & 0.1787 & 0.1250 & 0.2327 & 0.344 & 13.70 & --- & --- \\
+      & \textbf{\texttt{Neural\_ModeD}} & \textbf{0.0003} & 0.1912 & \textbf{0.0414} & \textbf{0.0758} & 0.554 & 6.65 & --- & --- \\
+    \bottomrule
+  \end{tabular}}
+\end{table*}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig5_phase_g.pdf}
+  \caption{Phase G traversals on GMM (top) and L-shape (bottom). Masked Hilbert jumps across the L-shape cutout ($J_{\max}=0.500$) and Elastic Net exhibits weaker coverage ($S_\varepsilon=0.0014$ on GMM), whereas \texttt{Neural Mode D} learns smooth, domain-conforming continuous traversals.}
+  \label{fig:phase_g}
+\end{figure*}
+
+Table~\ref{tab:phase_g} and Figure~\ref{fig:phase_g} show the clear practical advantage of learned continuous traversals outside hypercubes:
+\begin{itemize}
+  \item \textbf{Vs.\ Masked Hilbert \& Morton:} Masking a $64{\times}64$ Hilbert curve introduces long jumps across voids ($J_{\max}=0.422$ on annulus, $0.500$ on L-shape). \texttt{Neural\_ModeD} cuts void travel by $108\times$ on annulus ($0.7925\to 0.0073$) and $20\times$ on L-shape ($0.5002\to 0.0252$), while requiring fewer range-query seeks than both masked Hilbert and Morton.
+  \item \textbf{Dense Validation ($N=16{,}384$):} Sampling the saved Phase G checkpoints at $16\times$ higher density confirms Mode D does not conceal unseen void bulges: on annulus, Mode D remains $99.996\%$ in-domain with $0.67$ minor boundary grazes ($0.0009$ void travel) vs.\ Mode A's $30.33$ crossings ($0.1940$ travel, $215\times$ worse); on L-shape, Mode D incurs $0.0116$ void travel vs.\ Mode A's $0.3926$ ($34\times$ worse).
+  \item \textbf{Vs.\ Elastic Net \& 2-opt TSP:} \texttt{Neural\_ModeD} achieves $3\times$--$4.7\times$ lower Sinkhorn than tuned Elastic Net across all domains and avoids inner-ring corner clipping on the annulus ($0.33$ vs.\ $23.67$ crossings). While discrete \texttt{TSP\_2opt} yields slightly fewer range-query seeks ($4.31$ vs.\ $5.17$ on annulus), \texttt{Neural\_ModeD} achieves lower Sinkhorn on GMM and L-shape, smaller worst-case jumps $J_{\max}$ on every domain ($3.2\times$ smaller on GMM: $0.0758$ vs.\ $0.2437$), and $O(1)$ continuous inference.
+\end{itemize}
+
+\subsection{Prototype Learned Inverse Mapping}
+To test invertibility for spatial indexing, we trained a post-hoc inverse encoder $g_\phi:[0,1]^2\to[0,1]$—a 4-hidden-layer, width-256 GELU MLP with 2D dyadic Fourier features ($K=8$ bands per axis, $206{,}593$ params, Sigmoid output)—on frozen \texttt{Mode D} outputs for $3{,}000$ steps ($8.7\text{s}$), minimizing $\mathbb{E}_{u}[|g_\phi(f_\theta(u))-u|]$. On image points $f_\theta(u)$, $g_\phi$ accurately recovers the parameter ($\mathrm{MAE}=0.0082$, $95$th-percentile error $0.0333$). Its spatial round-trip reconstruction error ($\|f_\theta(g_\phi(f_\theta(u)))-f_\theta(u)\|_2=0.0762$) exceeds the forward fill distance ($h_{\mathrm{mean}}=0.0139$, $h_{\max}=0.0445$) because a $0.82\%$ parameter error along an arc of length $L\approx 24$ spans $\sim 0.20$ in arc length. When sorting arbitrary off-curve uniform samples $x\in[0,1]^2$ by $g_\phi(x)$, the zero-measure gap between curve branches causes fragmentation (\texttt{rq\_mean\_runs} $=17.85$, $J_{\max}=0.998$), showing that post-hoc on-curve regression must be paired with off-curve spatial smoothing or nearest-branch projection for general point indexing.
+
+% ============================================================
+\section{Limitations and Future Work}
+% ============================================================
+
+On uniform hypercubes, analytical Hilbert curves remain unmatched in exact bijectivity and $O(1)$ indexing. Smooth neural maps are finite-resolution approximations whose fill-distance plateau depends on network bandwidth and capacity (Section~\ref{sec:res_cap}). Extending inverse indexing $g_\phi$ with off-curve Voronoi/Lipschitz regularization and scaling bandwidth/weights dynamically for $n\ge 4$ remain promising directions.
+
+% ============================================================
+\section{Conclusion}
+% ============================================================
+
+Distribution matching alone does not yield locality-preserving traversals in low-dimensional neural generators. Pairing debiased $W_1$ Sinkhorn matching with resolution-normalized continuity and pre-saturation multiscale regularization produces smooth, constant-speed continuous space-filling approximations that cut discontinuities by up to an order of magnitude, generalize reliably across non-uniform densities and non-convex domains, and outperform masked recursive curves and discrete heuristics on worst-case continuity and void avoidance.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

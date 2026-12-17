@@ -1,0 +1,60 @@
+experiment:
+  name: neural_sfc_default
+  seed: 42
+  device: auto
+  output_dir: results
+
+domain:
+  dim: 2
+  distribution: uniform  # uniform | gmm | l_shape | annulus
+
+model:
+  arch: fourier_mlp      # mlp | fourier_mlp | siren
+  hidden_dim: 256
+  num_layers: 4
+  activation: gelu
+  head: linear           # linear | scaled_tanh | sigmoid
+  fourier_num_bands: 8   # dyadic bands k=0..K-1 (frequencies 2^k * pi)
+  fourier_type: dyadic   # dyadic | gaussian
+  fourier_scale: 8.0     # std for gaussian Fourier features
+  siren_omega0: 30.0
+
+sampling:
+  num_samples: 1024
+  u_sampling: jittered   # jittered | uniform | grid
+  q_sampling: stratified # stratified | uniform
+
+loss:
+  distribution_type: sinkhorn  # sinkhorn | sliced_wasserstein
+  sinkhorn_eps: 0.005
+  sinkhorn_eps_start: 0.05     # annealed down to sinkhorn_eps if anneal=true
+  sinkhorn_anneal: true
+  sinkhorn_iters: 35
+  sinkhorn_p: 1                # 2 = 0.5 * ||x-y||^2, 1 = ||x-y|| (W1 gives uniform gradient across scales)
+  swd_projections: 128
+  lambda_distribution: 1.0
+  lambda_continuity: 0.004
+  continuity_normalize: true   # multiply by N^(2/n) so scale is resolution-invariant
+  lambda_multiscale: 0.003
+  multiscale_type: var_log     # var_log | energy
+  multiscale_min_delta: 0.001
+  multiscale_max_delta: 0.1
+  multiscale_num_scales: 8
+  multiscale_batch_pairs: 256
+  lambda_box: 10.0
+
+training:
+  iterations: 20000
+  lr: 0.001
+  lr_schedule: cosine          # cosine | none
+  min_lr: 0.00005
+  grad_clip: 0.0               # 0 disables clipping
+  log_interval: 500
+  eval_interval: 2500
+  vis_interval: 5000
+  checkpoint_interval: 5000
+
+evaluation:
+  eval_grid_size: 32
+  fill_grid_size: 128
+  sinkhorn_eval_samples: 2048

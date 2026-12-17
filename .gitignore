@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Training outputs, checkpoints, and experiment logs
+results/
+checkpoints/
+reports/
+*.pt
+*.pth
+
+# LaTeX intermediate and temporary files
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+paper/main_revised.pdf
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
